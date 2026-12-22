@@ -33,6 +33,25 @@ REFSEQ_TO_CHR = {
 
 COMPLEMENT = str.maketrans("ACTGNactgn", "TGACNtgacn")
 
+CODON_TABLE = {
+    "TTT": "F", "TTC": "F", "TTA": "L", "TTG": "L",
+    "TCT": "S", "TCC": "S", "TCA": "S", "TCG": "S",
+    "TAT": "Y", "TAC": "Y", "TAA": "*", "TAG": "*",
+    "TGT": "C", "TGC": "C", "TGA": "*", "TGG": "W",
+    "CTT": "L", "CTC": "L", "CTA": "L", "CTG": "L",
+    "CCT": "P", "CCC": "P", "CCA": "P", "CCG": "P",
+    "CAT": "H", "CAC": "H", "CAA": "Q", "CAG": "Q",
+    "CGT": "R", "CGC": "R", "CGA": "R", "CGG": "R",
+    "ATT": "I", "ATC": "I", "ATA": "I", "ATG": "M",
+    "ACT": "T", "ACC": "T", "ACA": "T", "ACG": "T",
+    "AAT": "N", "AAC": "N", "AAA": "K", "AAG": "K",
+    "AGT": "S", "AGC": "S", "AGA": "R", "AGG": "R",
+    "GTT": "V", "GTC": "V", "GTA": "V", "GTG": "V",
+    "GCT": "A", "GCC": "A", "GCA": "A", "GCG": "A",
+    "GAT": "D", "GAC": "D", "GAA": "E", "GAG": "E",
+    "GGT": "G", "GGC": "G", "GGA": "G", "GGG": "G",
+}
+
 # --------------------------------------- Generate xlsx with 5 UTR Data --------------------------------------- #
 
 def revcomp(seq):
@@ -262,41 +281,57 @@ def load_table_s4_utr_lengths(path="./data/TableS4.xls"):
     valid = valid[valid["utr_len"] > 0].drop_duplicates(subset=["Name"])
     return dict(zip(valid["Name"].astype(str).str.strip(), valid["utr_len"]))
 
-def recreate_figure_3_row1(df_90, utr_lengths, out_img="fig3_row1.png"):
-    positions = np.arange(-90, 91)
+def count_atg_profiles(genes, window):
+    positions = np.arange(-window, window + 1)
     counts = {f: np.zeros(len(positions), dtype=float) for f in (0, 1, 2)}
     pos_to_idx = {int(p): i for i, p in enumerate(positions)}
-
     n_genes_with_utr = 0
 
-    for _, row in df_90.iterrows():
-        orf_id = str(row["ORF_ID"]).strip()
-        if orf_id not in utr_lengths:
+    for _, l_utr, utr_90, cds in genes:
+        if isinstance(utr_90, (list, tuple)):
+            utr_seq = "".join(utr_90).strip().upper()
+        elif isinstance(utr_90, str):
+            utr_seq = utr_90.strip().upper()
+        else:
             continue
-        utr_90 = row.get("UTR_90")
-        cds = row.get("CDS")
-        if not isinstance(utr_90, str) or not isinstance(cds, str):
+
+        if not isinstance(cds, str):
             continue
-        utr_90 = utr_90.strip().upper()
-        cds = cds.strip().upper()
-        if len(utr_90) < 90 or len(cds) < 91:
+        cds_seq = cds.strip().upper()
+
+        utr_len_avail = len(utr_seq)
+        if utr_len_avail < window or len(cds_seq) < window + 2:
             continue
 
         n_genes_with_utr += 1
-        l_utr = utr_lengths[orf_id]
+        l_utr = int(l_utr)
 
         bases = {}
-        for p in range(-90, 91):
+        for p in range(-window, window + 1):
             if p < 0:
-                bases[p] = None if abs(p) > l_utr else utr_90[p]
+                if abs(p) > l_utr or abs(p) > utr_len_avail:
+                    bases[p] = None
+                else:
+                    bases[p] = utr_seq[p]
             else:
-                bases[p] = cds[p]
+                bases[p] = cds_seq[p] if p < len(cds_seq) else None
 
-        for p in range(-90, 89):
+        for p in range(-window, window - 1):
             b0, b1, b2 = bases.get(p), bases.get(p + 1), bases.get(p + 2)
             if b0 == "A" and b1 == "T" and b2 == "G":
-                frame = p % 3
-                counts[frame][pos_to_idx[p]] += 1
+                counts[p % 3][pos_to_idx[p]] += 1
+
+    return positions, counts, n_genes_with_utr
+
+def recreate_figure_3_row1(df_90, utr_lengths, out_img="fig3_row1.png"):
+    window = 90
+    genes = [
+        (str(row["ORF_ID"]).strip(), utr_lengths[str(row["ORF_ID"]).strip()], row.get("UTR_90"), row.get("CDS"))
+        for _, row in df_90.iterrows()
+        if str(row["ORF_ID"]).strip() in utr_lengths
+    ]
+
+    positions, counts, n_genes_with_utr = count_atg_profiles(genes, window=window)
 
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.5), sharex=True)
     fig.suptitle("S. cerevisiae — ATG Counts by Frame (-90 to +90 nt)", fontsize=12)
@@ -308,7 +343,7 @@ def recreate_figure_3_row1(df_90, utr_lengths, out_img="fig3_row1.png"):
         y = counts[frame].copy()
         if frame == 0:
             y_plot = np.where(y > 0, np.log(np.maximum(y, 1e-12)), 0.0)
-            y_plot[pos_to_idx[0]] = ln_genes
+            y_plot[positions == 0] = ln_genes
             ax.bar(positions, y_plot, width=0.8)
             ax.set_ylabel("ln(Number of ATGs)")
         else:
@@ -318,8 +353,171 @@ def recreate_figure_3_row1(df_90, utr_lengths, out_img="fig3_row1.png"):
         ax.axvline(0, color="black", linestyle="--", linewidth=1)
         ax.set_title(f"Frame{frame}")
         ax.set_xlabel("Distance from the beginning of the ORF [nt]")
-        ax.set_xticks(np.arange(-90, 91, 15))
+        ax.set_xticks(np.arange(-window, window + 1, 15))
 
+    plt.tight_layout()
+    plt.savefig(out_img, dpi=300)
+    plt.show()
+
+# --------------------------------------- Recreate Figure 5 (Row 1) --------------------------------------- #
+
+# -------------------- Construct randomized genome -------------------- #
+def build_synonymous_codon_weights(cds_list):
+    aa_codon_counts = {}
+    for cds in cds_list:
+        if not isinstance(cds, str):
+            continue
+        seq = cds.strip().upper()
+        for i in range(0, len(seq) - 2, 3):
+            codon = seq[i:i+3]
+            aa = CODON_TABLE.get(codon)
+            if aa is None or aa == "*":
+                continue
+            aa_codon_counts.setdefault(aa, {}).setdefault(codon, 0)
+            aa_codon_counts[aa][codon] += 1
+
+    weights = {}
+    for aa, cmap in aa_codon_counts.items():
+        codons = list(cmap.keys())
+        probs = np.array(list(cmap.values()), dtype=float)
+        probs /= probs.sum()
+        weights[aa] = (codons, probs)
+    return weights
+
+def randomize_utr_active_region(utr_90, l_utr, rng):
+    utr_chars = list(utr_90.strip().upper())
+    active_len = min(int(l_utr), len(utr_chars))
+    if active_len <= 1:
+        return utr_chars
+
+    start_idx = len(utr_chars) - active_len
+    segment = utr_chars[start_idx:]
+    perm_idx = rng.permutation(len(segment))
+    utr_chars[start_idx:] = [segment[i] for i in perm_idx]
+    return utr_chars
+
+def randomize_cds_synonymous(cds, codon_weights, rng, keep_start_atg=True):
+    seq = cds.strip().upper()
+    out = []
+    start_idx = 0
+    if keep_start_atg and seq.startswith("ATG"):
+        out.append("ATG")
+        start_idx = 3
+
+    n_full = ((len(seq) - start_idx) // 3) * 3
+    for i in range(start_idx, start_idx + n_full, 3):
+        codon = seq[i:i+3]
+        aa = CODON_TABLE.get(codon)
+        if aa is None or aa == "*" or aa not in codon_weights:
+            out.append(codon)
+        else:
+            codons, probs = codon_weights[aa]
+            out.append(rng.choice(codons, p=probs))
+
+    # Preserve any trailing 1-2 nt overhang
+    out.append(seq[start_idx + n_full:])
+    return "".join(out)
+
+def generate_randomized_genomes(df_90, utr_lengths, n_replicates=20, seed=42):
+    valid_rows = []
+    cds_pool = []
+
+    for _, row in df_90.iterrows():
+        orf_id = str(row["ORF_ID"]).strip()
+        if orf_id not in utr_lengths:
+            continue
+        utr_90 = row.get("UTR_90")
+        cds = row.get("CDS")
+        if not isinstance(utr_90, str) or not isinstance(cds, str):
+            continue
+        utr_90 = utr_90.strip().upper()
+        cds = cds.strip().upper()
+        if len(utr_90) < 90 or len(cds) < 48:
+            continue
+        valid_rows.append((orf_id, utr_lengths[orf_id], utr_90, cds))
+        cds_pool.append(cds)
+
+    codon_weights = build_synonymous_codon_weights(cds_pool)
+    rng = np.random.default_rng(seed)
+
+    replicates = []
+    for _ in range(n_replicates):
+        rep_genes = []
+        for orf_id, l_utr, utr_90, cds in valid_rows:
+            rand_utr_chars = randomize_utr_active_region(utr_90, l_utr, rng)
+            rand_cds = randomize_cds_synonymous(cds, codon_weights, rng, keep_start_atg=True)
+            rep_genes.append((orf_id, l_utr, rand_utr_chars, rand_cds))
+        replicates.append(rep_genes)
+
+    return valid_rows, replicates
+# -------------------- End Construct randomized genome -------------------- #
+
+def compute_null_dots(real_counts, null_counts_list, alpha=0.05):
+    null_arr = np.array(null_counts_list, dtype=float)  # shape: (n_rep, n_pos)
+    n_rep = null_arr.shape[0]
+    depleted = np.zeros_like(real_counts, dtype=bool)
+    enriched = np.zeros_like(real_counts, dtype=bool)
+
+    for i in range(len(real_counts)):
+        # Fraction of random replicates >= real (depletion) or <= real (enrichment)
+        p_low = np.mean(null_arr[:, i] <= real_counts[i]) if n_rep else 1.0
+        p_high = np.mean(null_arr[:, i] >= real_counts[i]) if n_rep else 1.0
+        if p_low <= alpha:
+            depleted[i] = True
+        if p_high <= alpha:
+            enriched[i] = True
+
+    return depleted, enriched
+
+
+def recreate_figure_5_row1(df_90, utr_lengths, n_replicates=20, window=45, seed=42, out_img="fig5_row1.png"):
+    valid_rows, replicates = generate_randomized_genomes(
+        df_90, utr_lengths, n_replicates=n_replicates, seed=seed
+    )
+    positions, real_counts, n_genes = count_atg_profiles(valid_rows, window=window)
+
+    null_counts = {f: [] for f in (0, 1, 2)}
+    for rep_genes in replicates:
+        _, rep_counts, _ = count_atg_profiles(rep_genes, window=window)
+        for f in (0, 1, 2):
+            null_counts[f].append(rep_counts[f])
+
+    fig, axes = plt.subplots(1, 3, figsize=(17, 4.8), sharex=True)
+    fig.suptitle("S. cerevisiae — Real vs. Randomized ATG Counts (-45 to +45 nt)", fontsize=12)
+    ln_genes = float(np.log(max(n_genes, 1)))
+
+    for frame in (0, 1, 2):
+        ax = axes[frame]
+        real_y = real_counts[frame].copy()
+        null_mean = np.mean(null_counts[frame], axis=0)
+
+        if frame == 0:
+            real_plot = np.where(real_y > 0, np.log(np.maximum(real_y, 1e-12)), 0.0)
+            null_plot = np.where(null_mean > 0, np.log(np.maximum(null_mean, 1e-12)), 0.0)
+            real_plot[positions == 0] = ln_genes
+            null_plot[positions == 0] = ln_genes
+            ax.set_ylabel("ln(Number of ATGs)")
+        else:
+            real_plot, null_plot = real_y, null_mean
+            ax.set_ylabel("Number of ATGs")
+
+        width = 0.42
+        ax.bar(positions - width / 2, real_plot, width=width, color="black", label="Real Genome")
+        ax.bar(positions + width / 2, null_plot, width=width, color="gold", label="Random Genome")
+
+        depleted, enriched = compute_null_dots(real_y, null_counts[frame])
+        dot_y = np.full_like(positions, np.max(np.concatenate([real_plot, null_plot])) * 0.92, dtype=float)
+        if np.any(depleted):
+            ax.scatter(positions[depleted], dot_y[depleted], color="red", s=16, zorder=5)
+        if np.any(enriched):
+            ax.scatter(positions[enriched], dot_y[enriched], color="green", s=16, zorder=5)
+
+        ax.axvline(0, color="black", linestyle="--", linewidth=1)
+        ax.set_title(f"Frame{frame}")
+        ax.set_xlabel("Distance from the beginning of the ORF [nt]")
+        ax.set_xticks(np.arange(-window, window + 1, 9))
+
+    axes[1].legend(loc="upper right", frameon=True)
     plt.tight_layout()
     plt.savefig(out_img, dpi=300)
     plt.show()
@@ -330,4 +528,5 @@ if __name__ == "__main__":
     # recreate_figure_1(df_50)
 
     utr_lengths = load_table_s4_utr_lengths()
-    recreate_figure_3_row1(df_90, utr_lengths)
+    # recreate_figure_3_row1(df_90, utr_lengths)
+    recreate_figure_5_row1(df_90, utr_lengths, n_replicates=20)
